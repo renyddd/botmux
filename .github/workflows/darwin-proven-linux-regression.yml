@@ -77,4 +77,7 @@ jobs:
           JS
       - name: Run repository Bun test selection on the Linux host
         if: matrix.suite == 'bun'
-        run: bun run test:bun -- --files-from "$RUNNER_TEMP/identity-tests.txt"
+        run: |
+          # The upstream Bun partition defers this real tmux integration to Vitest.
+          grep -vxF 'test/identity-decision-opening-turn.integration.test.ts' "$RUNNER_TEMP/identity-tests.txt" > "$RUNNER_TEMP/identity-bun-tests.txt"
+          bun run test:bun -- --files-from "$RUNNER_TEMP/identity-bun-tests.txt"
