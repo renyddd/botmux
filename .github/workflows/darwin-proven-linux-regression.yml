@@ -1,0 +1,80 @@
+name: Darwin proven Linux regression
+
+on:
+  push:
+    branches:
+      - ci/darwin-proven-linux-5442
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Linux native (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [vitest, bun]
+    env:
+      TARGET: 87b3bda5d8c9fada5db572e559ab3fa9ba576c49
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TARGET }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Verify the target and enable native sandbox probes
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          test "$(uname -s)" = Linux
+          test -r /proc/self/stat
+          tmux -V
+          bash scripts/ci-enable-bwrap.sh
+          bwrap --unshare-user --die-with-parent --ro-bind / / --dev /dev --proc /proc /usr/bin/true
+      - run: node scripts/ci-net-retry.mjs bun install --frozen-lockfile
+      - run: bun run build
+      - name: Select credential and execution regression tests
+        run: |
+          cat > "$RUNNER_TEMP/identity-tests.txt" <<'FILES'
+          test/bytedcli-protected-loopback.test.ts
+          test/current-actor-attestation.test.ts
+          test/identity-decision-flip.test.ts
+          test/identity-decision-opening-turn.integration.test.ts
+          test/identity-decision-report.test.ts
+          test/identity-first-turn-worker.test.ts
+          test/identity-spawn-matrix.test.ts
+          test/identity-storage-model.test.ts
+          test/ipc-current-execution-route.test.ts
+          test/ipc-lark-tool-identity.test.ts
+          test/trigger-user-shell-env.test.ts
+          FILES
+      - name: Run Node Vitest on the Linux host
+        if: matrix.suite == 'vitest'
+        run: |
+          mapfile -t tests < "$RUNNER_TEMP/identity-tests.txt"
+          bun run test "${tests[@]}" --maxWorkers 2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/identity-results.json"
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { basename } from 'node:path';
+          const report = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/identity-results.json`, 'utf8'));
+          const passCount = (file) => report.testResults.find(row => basename(row.name) === file)
+            ?.assertionResults.filter(row => row.status === 'passed').length ?? 0;
+          for (const [file, minimum] of [
+            ['identity-spawn-matrix.test.ts', 7],
+            ['identity-first-turn-worker.test.ts', 2],
+            ['identity-decision-opening-turn.integration.test.ts', 2],
+          ]) {
+            const count = passCount(file);
+            console.log(`${file}: ${count} passed`);
+            if (count < minimum) throw new Error(`Native checks did not execute for ${file}`);
+          }
+          JS
+      - name: Run repository Bun test selection on the Linux host
+        if: matrix.suite == 'bun'
+        run: bun run test:bun -- --files-from "$RUNNER_TEMP/identity-tests.txt"
